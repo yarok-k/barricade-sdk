@@ -103,7 +103,7 @@ pub enum PlaybackStatus {
     Stopped,
 }
 
-impl AudioSinkLib {
+impl AudioSink {
     /// Устанавливает уровень громкости, значение от 0 до 100
     pub fn set_volume(pct: u32) {
         TechZone::wpctl(&["set-volume", DEFAULT_SINK, &format!("{}%", pct)]);
