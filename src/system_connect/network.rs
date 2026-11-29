@@ -2,6 +2,7 @@ use anyhow::Result;
 use nmrs::{DeviceState, NetworkManager};
 use std::sync::OnceLock;
 use tokio::runtime::{Builder, Runtime};
+use std::thread;
 
 // Модуль `network` предоставляет API для получения информации о сетевых
 // интерфейсах и состоянии соединений через NetworkManager (dbus).
@@ -181,7 +182,7 @@ impl Network {
             thread::Builder::new()
                 .name("network-poller".into())
                 .spawn(|| loop {
-                    match NetworkLib::get_devices() {
+                    match Network::get_devices() {
                         Ok(devices) => {
                             let icon = Self::pick_icon(&devices);
                             if let Ok(mut guard) = LATEST_ICON.lock() {
