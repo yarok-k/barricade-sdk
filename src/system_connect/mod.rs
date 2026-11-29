@@ -13,3 +13,4 @@ pub mod battery;
 pub mod bluetooth;
 pub mod layout;
 pub mod network;
+pub mod notifications_client;
