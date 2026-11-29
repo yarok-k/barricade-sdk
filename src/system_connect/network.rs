@@ -176,4 +176,23 @@ impl Network {
             Ok(out)
         })
     }
+    pub fn start_poller() {
+        POLLER.call_once(|| {
+            thread::Builder::new()
+                .name("network-poller".into())
+                .spawn(|| loop {
+                    match NetworkLib::get_devices() {
+                        Ok(devices) => {
+                            let icon = Self::pick_icon(&devices);
+                            if let Ok(mut guard) = LATEST_ICON.lock() {
+                                *guard = icon;
+                            }
+                        }
+                        Err(e) => eprintln!("network poll failed: {e:#}"),
+                    }
+                    thread::sleep(POLL_INTERVAL);
+                })
+                .expect("failed to spawn network poller thread");
+        });
+    }
 }
