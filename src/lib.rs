@@ -25,3 +25,4 @@
 // и compositeur niri (для раскладок клавиатуры).
 pub mod system_connect;
 pub mod widget_manage;
+pub mod window_manage;
