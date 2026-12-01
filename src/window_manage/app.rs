@@ -3,12 +3,11 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use crate::widget_manage::parcer::{DisplayConfig, Parser};
-use css_loader::StyleWatcher;
+use crate::window_manage::css_loader::StyleWatcher;
 use gtk::prelude::*;
 use gtk::{gdk, glib, Application, ApplicationWindow};
 use gtk_layer_shell::Layer;
 
-mod css_loader;
 
 const REVEAL_DURATION_MS: u32 = 250;
 
