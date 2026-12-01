@@ -226,7 +226,7 @@ pub struct BarricadeApp {
 }
 
 impl BarricadeApp {
-    pub fn new(app_id: &str, kind: AppType, layer: Layer, anchor: Anchor, marging: i32) -> Self {
+    pub fn new(app_id: &str, kind: AppType, layer: Layer, anchor: Anchor, margin: i32) -> Self {
         let handles_command_line = matches!(kind, AppType::Popup | AppType::DeadlessPopup);
         let mut builder = Application::builder().application_id(app_id);
         if handles_command_line {
