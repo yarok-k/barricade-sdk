@@ -6,25 +6,17 @@ use crate::widget_manage::parcer::{DisplayConfig, Parser};
 use css_loader::StyleWatcher;
 use gtk::prelude::*;
 use gtk::{gdk, glib, Application, ApplicationWindow};
+use gtk_layer_shell::Layer;
 
 mod css_loader;
 
 const REVEAL_DURATION_MS: u32 = 250;
 
-/// Поведение окна: либо статус-бар на выбранных мониторах, либо попап с анимацией.
-pub enum WindowKind<FBar, FPopup>
-where
-    FBar: Fn(&ApplicationWindow, &Application, Option<&DisplayConfig>) + 'static,
-    FPopup: Fn(&ApplicationWindow, &Application) + 'static,
-{
-    Bar {
-        build_ui: FBar,
-        match_display: Option<fn(&gdk::Monitor, &[DisplayConfig]) -> Option<&DisplayConfig>>,
-    },
-    Popup {
-        build_ui: FPopup,
-        reveal_duration_ms: u32,
-    },
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AppType {
+    Popup,
+    Panel,
+    DeadlessPopup,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -44,11 +36,11 @@ pub enum Anchor {
 }
 
 impl Anchor {
-    /// Применяет якоря, отступы и `exclusive_zone` к `ApplicationWindow`.
+    /// Применяет якоря, отступы, слой и `exclusive_zone` к `ApplicationWindow`.
     pub fn apply_to_window(
         self,
         win: &ApplicationWindow,
-        layer: gtk_layer_shell::Layer,
+        layer: Layer,
         exclusive_zone: i32,
         margin: i32,
     ) {
@@ -172,7 +164,6 @@ fn match_score(monitor: &gdk::Monitor, cfg: &DisplayConfig) -> Option<u8> {
         score += 3;
     }
 
-    // Учитываем поворот 90/270 при сверке разрешения из `mode`
     let res_part = cfg.mode.split('@').next().unwrap_or("");
     if let Some((w_str, h_str)) = res_part.split_once('x') {
         if let (Ok(w), Ok(h)) = (w_str.parse::<i32>(), h_str.parse::<i32>()) {
@@ -211,29 +202,38 @@ pub fn find_display_for_monitor<'a>(
         .map(|(_, cfg)| cfg)
 }
 
-/// Подбирает `Anchor` на основе настроек найденного `DisplayConfig`.
-pub fn anchor_for_display(display_cfg: Option<&DisplayConfig>, fallback: Anchor) -> Anchor {
+/// Подбирает `Anchor` для монитора с учётом найденного `DisplayConfig` и статичного крепления приложения.
+pub fn anchor_for_display(display_cfg: Option<&DisplayConfig>, app_anchor: Anchor) -> Anchor {
     match display_cfg {
         Some(cfg) if cfg.primary => Anchor::TopFulscreen,
-        Some(_) => fallback,
-        None => fallback,
+        Some(_) => app_anchor,
+        None => app_anchor,
     }
 }
 
-/// Обёртка над `gtk::Application`, чтобы не дублировать lifecycle и `StyleWatcher`.
+/// Обёртка над `gtk::Application` с единым lifecycle, `StyleWatcher`, `AppType`, слоем `Layer` и креплением `Anchor`.
 pub struct BarricadeApp {
     pub app: Application,
+    pub kind: AppType,
+    pub layer: Layer,
+    pub anchor: Anchor,
 }
 
 impl BarricadeApp {
-    pub fn new(app_id: &str, handles_command_line: bool) -> Self {
+    pub fn new(app_id: &str, kind: AppType, layer: Layer, anchor: Anchor) -> Self {
+        let handles_command_line = matches!(kind, AppType::Popup | AppType::DeadlessPopup);
         let mut builder = Application::builder().application_id(app_id);
         if handles_command_line {
             builder = builder.flags(gtk::gio::ApplicationFlags::HANDLES_COMMAND_LINE);
         }
         let app = builder.build();
 
-        app.connect_startup(|_| {
+        let is_deadless = kind == AppType::DeadlessPopup;
+        app.connect_startup(move |app| {
+            if is_deadless {
+                app.hold();
+            }
+
             let watcher = Rc::new(RefCell::new(StyleWatcher::new()));
             glib::timeout_add_local(Duration::from_millis(500), move || {
                 watcher.borrow_mut().tick();
@@ -241,25 +241,27 @@ impl BarricadeApp {
             });
         });
 
-        Self { app }
+        Self {
+            app,
+            kind,
+            layer,
+            anchor,
+        }
     }
 
-    /// Запускает режим статус-бара с пересборкой окон и реакцией на подключение мониторов.
-    pub fn run_bar<F>(
-        self,
-        update_flag: bool,
-        default_anchor: Anchor,
-        build_ui: F,
-    ) -> anyhow::Result<()>
+    /// Режим панели (`AppType::Panel`): создаёт окна на подходящих мониторах и следит за hotplug.
+    pub fn run_panel<F>(self, update_flag: bool, build_ui: F) -> anyhow::Result<()>
     where
         F: Fn(&ApplicationWindow, &Application, Option<&DisplayConfig>) + Clone + 'static,
     {
+        let layer = self.layer;
+        let anchor = self.anchor;
         let monitor_hooked = Rc::new(Cell::new(false));
         let build_ui_act = build_ui.clone();
         let hook_act = Rc::clone(&monitor_hooked);
 
         self.app.connect_activate(move |app| {
-            rebuild_bar_windows(app, default_anchor, &build_ui_act);
+            rebuild_panel_windows(app, layer, anchor, &build_ui_act);
 
             if !hook_act.get() {
                 hook_act.set(true);
@@ -271,8 +273,15 @@ impl BarricadeApp {
                             Parser::new().parse().map(|c| c.displays).unwrap_or_default();
                         let matched = find_display_for_monitor(monitor, &cfg_displays);
                         if cfg_displays.is_empty() || matched.is_some() {
-                            let anchor = anchor_for_display(matched, default_anchor);
-                            create_bar_window(&app_clone, monitor, matched, anchor, &build_ui_mon);
+                            let resolved_anchor = anchor_for_display(matched, anchor);
+                            create_panel_window(
+                                &app_clone,
+                                monitor,
+                                matched,
+                                layer,
+                                resolved_anchor,
+                                &build_ui_mon,
+                            );
                         }
                     });
                 }
@@ -291,17 +300,15 @@ impl BarricadeApp {
         Ok(())
     }
 
-    /// Запускает режим попапа с toggle-поведением по команде и плавным закрытием через `Revealer`.
-    pub fn run_popup<F, P>(
-        self,
-        anchor: Anchor,
-        parse_toggle: P,
-        build_ui: F,
-    ) -> anyhow::Result<()>
+    /// Обычный toggle-попап (`AppType::Popup`): открывает/закрывает окно с `Revealer` по команде.
+    pub fn run_popup<F, P>(self, parse_toggle: P, build_ui: F) -> anyhow::Result<()>
     where
         P: Fn(Vec<glib::GString>) -> Result<bool, glib::Error> + 'static,
         F: Fn(&ApplicationWindow, &Application) + Clone + 'static,
     {
+        let layer = self.layer;
+        let anchor = self.anchor;
+
         self.app.connect_command_line(move |app, cmd| {
             let switch = match parse_toggle(cmd.arguments()) {
                 Ok(s) => s,
@@ -321,8 +328,99 @@ impl BarricadeApp {
                     win.close();
                 }
             } else if !running {
-                create_popup_window(app, anchor, REVEAL_DURATION_MS, &build_ui);
+                create_popup_window(app, layer, anchor, REVEAL_DURATION_MS, &build_ui);
             }
+            0
+        });
+
+        self.app.run();
+        Ok(())
+    }
+
+    /// Бессмертный попап-демон (`AppType::DeadlessPopup`):
+    /// - запускает `backend` (фоновый сервер/воркер и возвращает общее состояние `S`);
+    /// - поднимает постоянные окна (`build_monitor_ui`) на мониторах и при `monitor_added`;
+    /// - по флагу в `command_line` переключает всплывающее окно (`build_popup_ui`).
+    pub fn run_deadless_popup<S, B, P, FMon, FPop>(
+        self,
+        backend: B,
+        parse_toggle: P,
+        build_monitor_ui: FMon,
+        build_popup_ui: FPop,
+    ) -> anyhow::Result<()>
+    where
+        S: Clone + 'static,
+        B: FnOnce(&Application) -> anyhow::Result<S> + 'static,
+        P: Fn(Vec<glib::GString>) -> Result<bool, glib::Error> + 'static,
+        FMon: Fn(&ApplicationWindow, &Application, &gdk::Monitor, Option<&DisplayConfig>, S)
+            + Clone
+            + 'static,
+        FPop: Fn(&ApplicationWindow, &Application, S) -> anyhow::Result<()> + Clone + 'static,
+    {
+        let layer = self.layer;
+        let anchor = self.anchor;
+        let state_slot: Rc<RefCell<Option<S>>> = Rc::new(RefCell::new(None));
+        let monitors_initialized = Rc::new(Cell::new(false));
+        let popup_slot: Rc<RefCell<Option<ApplicationWindow>>> = Rc::new(RefCell::new(None));
+
+        let backend_opt = Rc::new(RefCell::new(Some(backend)));
+        let state_startup = Rc::clone(&state_slot);
+        let backend_startup = Rc::clone(&backend_opt);
+
+        self.app.connect_startup(move |app| {
+            if let Some(run_backend) = backend_startup.borrow_mut().take() {
+                match run_backend(app) {
+                    Ok(st) => *state_startup.borrow_mut() = Some(st),
+                    Err(e) => eprintln!("backend startup failed: {e:#}"),
+                }
+            }
+        });
+
+        let state_cmd = Rc::clone(&state_slot);
+        let init_cmd = Rc::clone(&monitors_initialized);
+        let popup_cmd = Rc::clone(&popup_slot);
+
+        self.app.connect_command_line(move |app, cmd| {
+            let Some(state) = state_cmd.borrow().clone() else {
+                eprintln!("backend state is not initialized");
+                return 1;
+            };
+
+            if !init_cmd.get() {
+                init_cmd.set(true);
+                init_deadless_monitor_windows(
+                    app,
+                    layer,
+                    anchor,
+                    state.clone(),
+                    &build_monitor_ui,
+                );
+            }
+
+            let switch = match parse_toggle(cmd.arguments()) {
+                Ok(s) => s,
+                Err(e) => {
+                    if e.use_stderr() {
+                        eprintln!("{e}");
+                        return 1;
+                    }
+                    println!("{e}");
+                    return 0;
+                }
+            };
+
+            if switch {
+                toggle_deadless_popup(
+                    app,
+                    layer,
+                    anchor,
+                    REVEAL_DURATION_MS,
+                    &popup_cmd,
+                    state,
+                    &build_popup_ui,
+                );
+            }
+
             0
         });
 
@@ -331,10 +429,11 @@ impl BarricadeApp {
     }
 }
 
-fn create_bar_window<F>(
+fn create_panel_window<F>(
     app: &Application,
     monitor: &gdk::Monitor,
     display_cfg: Option<&DisplayConfig>,
+    layer: Layer,
     anchor: Anchor,
     build_ui: &F,
 ) where
@@ -345,7 +444,7 @@ fn create_bar_window<F>(
         .decorated(false)
         .build();
 
-    anchor.apply_to_window(&win, gtk_layer_shell::Layer::Top, 35, 0);
+    anchor.apply_to_window(&win, layer, 35, 0);
     gtk_layer_shell::set_monitor(&win, monitor);
     gtk_layer_shell::set_margin(&win, gtk_layer_shell::Edge::Bottom, 10);
 
@@ -353,7 +452,7 @@ fn create_bar_window<F>(
     win.show_all();
 }
 
-fn rebuild_bar_windows<F>(app: &Application, default_anchor: Anchor, build_ui: &F)
+fn rebuild_panel_windows<F>(app: &Application, layer: Layer, app_anchor: Anchor, build_ui: &F)
 where
     F: Fn(&ApplicationWindow, &Application, Option<&DisplayConfig>),
 {
@@ -372,11 +471,91 @@ where
         if let Some(monitor) = display.monitor(i) {
             let matched = find_display_for_monitor(&monitor, &cfg_displays);
             if cfg_displays.is_empty() || matched.is_some() {
-                let anchor = anchor_for_display(matched, default_anchor);
-                create_bar_window(app, &monitor, matched, anchor, build_ui);
+                let anchor = anchor_for_display(matched, app_anchor);
+                create_panel_window(app, &monitor, matched, layer, anchor, build_ui);
             }
         }
     }
+}
+
+fn init_deadless_monitor_windows<S, FMon>(
+    app: &Application,
+    layer: Layer,
+    app_anchor: Anchor,
+    state: S,
+    build_monitor_ui: &FMon,
+) where
+    S: Clone + 'static,
+    FMon: Fn(&ApplicationWindow, &Application, &gdk::Monitor, Option<&DisplayConfig>, S)
+        + Clone
+        + 'static,
+{
+    let Some(display) = gdk::Display::default() else {
+        eprintln!("Could not get default display");
+        return;
+    };
+
+    let cfg_displays = Parser::new().parse().map(|c| c.displays).unwrap_or_default();
+
+    for i in 0..display.n_monitors() {
+        if let Some(monitor) = display.monitor(i) {
+            let matched = find_display_for_monitor(&monitor, &cfg_displays);
+            if cfg_displays.is_empty() || matched.is_some() {
+                let anchor = anchor_for_display(matched, app_anchor);
+                create_deadless_monitor_window(
+                    app,
+                    &monitor,
+                    matched,
+                    layer,
+                    anchor,
+                    state.clone(),
+                    build_monitor_ui,
+                );
+            }
+        }
+    }
+
+    let app_clone = app.clone();
+    let build_mon_clone = build_monitor_ui.clone();
+    display.connect_monitor_added(move |_, monitor| {
+        let cfg_displays = Parser::new().parse().map(|c| c.displays).unwrap_or_default();
+        let matched = find_display_for_monitor(monitor, &cfg_displays);
+        if cfg_displays.is_empty() || matched.is_some() {
+            let anchor = anchor_for_display(matched, app_anchor);
+            create_deadless_monitor_window(
+                &app_clone,
+                monitor,
+                matched,
+                layer,
+                anchor,
+                state.clone(),
+                &build_mon_clone,
+            );
+        }
+    });
+}
+
+fn create_deadless_monitor_window<S, FMon>(
+    app: &Application,
+    monitor: &gdk::Monitor,
+    display_cfg: Option<&DisplayConfig>,
+    layer: Layer,
+    anchor: Anchor,
+    state: S,
+    build_monitor_ui: &FMon,
+) where
+    FMon: Fn(&ApplicationWindow, &Application, &gdk::Monitor, Option<&DisplayConfig>, S),
+{
+    let win = ApplicationWindow::builder()
+        .application(app)
+        .decorated(false)
+        .build();
+
+    anchor.apply_to_window(&win, layer, 0, 10);
+    gtk_layer_shell::set_monitor(&win, monitor);
+
+    build_monitor_ui(&win, app, monitor, display_cfg, state);
+    win.show_all();
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -386,25 +565,11 @@ enum CloseState {
     Done,
 }
 
-fn create_popup_window<F>(app: &Application, anchor: Anchor, reveal_ms: u32, build_ui: &F)
-where
-    F: Fn(&ApplicationWindow, &Application),
-{
-    let win = ApplicationWindow::builder()
-        .application(app)
-        .decorated(false)
-        .build();
-
-    win.set_app_paintable(true);
-    if let Some(visual) = gdk::Screen::default().and_then(|s| s.rgba_visual()) {
-        win.set_visual(Some(&visual));
-    }
-
-    anchor.apply_to_window(&win, gtk_layer_shell::Layer::Overlay, 0, 10);
-    gtk_layer_shell::set_keyboard_interactivity(&win, true);
-
-    build_ui(&win, app);
-
+fn attach_revealer_and_close_handlers(
+    win: &ApplicationWindow,
+    reveal_ms: u32,
+    animated_close: bool,
+) {
     let revealer = gtk::Revealer::new();
     revealer.set_transition_type(gtk::RevealerTransitionType::SlideDown);
     revealer.set_transition_duration(reveal_ms);
@@ -416,35 +581,37 @@ where
     }
     win.add(&revealer);
 
-    let state = Rc::new(Cell::new(CloseState::Open));
+    if animated_close {
+        let state = Rc::new(Cell::new(CloseState::Open));
 
-    win.connect_delete_event({
-        let revealer = revealer.clone();
-        let state = state.clone();
-        move |_, _| match state.get() {
-            CloseState::Done => glib::Propagation::Proceed,
-            CloseState::Closing => glib::Propagation::Stop,
-            CloseState::Open => {
-                if !revealer.is_child_revealed() {
-                    return glib::Propagation::Proceed;
+        win.connect_delete_event({
+            let revealer = revealer.clone();
+            let state = state.clone();
+            move |_, _| match state.get() {
+                CloseState::Done => glib::Propagation::Proceed,
+                CloseState::Closing => glib::Propagation::Stop,
+                CloseState::Open => {
+                    if !revealer.is_child_revealed() {
+                        return glib::Propagation::Proceed;
+                    }
+                    state.set(CloseState::Closing);
+                    revealer.set_reveal_child(false);
+                    glib::Propagation::Stop
                 }
-                state.set(CloseState::Closing);
-                revealer.set_reveal_child(false);
-                glib::Propagation::Stop
             }
-        }
-    });
+        });
 
-    revealer.connect_child_revealed_notify({
-        let win = win.clone();
-        let state = state.clone();
-        move |revealer| {
-            if state.get() == CloseState::Closing && !revealer.is_child_revealed() {
-                state.set(CloseState::Done);
-                win.close();
+        revealer.connect_child_revealed_notify({
+            let win = win.clone();
+            let state = state.clone();
+            move |revealer| {
+                if state.get() == CloseState::Closing && !revealer.is_child_revealed() {
+                    state.set(CloseState::Done);
+                    win.close();
+                }
             }
-        }
-    });
+        });
+    }
 
     win.connect_key_press_event(|win, event| {
         if event.keyval() == gdk::keys::constants::Escape {
@@ -465,4 +632,74 @@ where
     glib::idle_add_local_once(move || {
         revealer.set_reveal_child(true);
     });
+}
+
+fn create_popup_window<F>(
+    app: &Application,
+    layer: Layer,
+    anchor: Anchor,
+    reveal_ms: u32,
+    build_ui: &F,
+) where
+    F: Fn(&ApplicationWindow, &Application),
+{
+    let win = ApplicationWindow::builder()
+        .application(app)
+        .decorated(false)
+        .build();
+
+    win.set_app_paintable(true);
+    if let Some(visual) = gdk::Screen::default().and_then(|s| s.rgba_visual()) {
+        win.set_visual(Some(&visual));
+    }
+
+    anchor.apply_to_window(&win, layer, 0, 10);
+    gtk_layer_shell::set_keyboard_interactivity(&win, true);
+
+    build_ui(&win, app);
+    attach_revealer_and_close_handlers(&win, reveal_ms, true);
+}
+
+fn toggle_deadless_popup<S, FPop>(
+    app: &Application,
+    layer: Layer,
+    anchor: Anchor,
+    reveal_ms: u32,
+    popup_slot: &Rc<RefCell<Option<ApplicationWindow>>>,
+    state: S,
+    build_popup_ui: &FPop,
+) where
+    FPop: Fn(&ApplicationWindow, &Application, S) -> anyhow::Result<()>,
+{
+    if let Some(win) = popup_slot.borrow().clone() {
+        win.close();
+        return;
+    }
+
+    let win = ApplicationWindow::builder()
+        .application(app)
+        .decorated(false)
+        .build();
+
+    win.set_app_paintable(true);
+    if let Some(visual) = gdk::Screen::default().and_then(|s| s.rgba_visual()) {
+        win.set_visual(Some(&visual));
+    }
+
+    anchor.apply_to_window(&win, layer, 0, 10);
+    gtk_layer_shell::set_keyboard_interactivity(&win, true);
+
+    if let Err(e) = build_popup_ui(&win, app, state) {
+        eprintln!("failed to create popup ui: {e:#}");
+        win.destroy();
+        return;
+    }
+
+    let slot_on_destroy = Rc::clone(popup_slot);
+    win.connect_destroy(move |_| {
+        *slot_on_destroy.borrow_mut() = None;
+    });
+
+    *popup_slot.borrow_mut() = Some(win.clone());
+    attach_revealer_and_close_handlers(&win, reveal_ms, false);
 }

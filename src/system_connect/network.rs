@@ -2,7 +2,6 @@ use anyhow::Result;
 use nmrs::{DeviceState, NetworkManager};
 use std::sync::OnceLock;
 use tokio::runtime::{Builder, Runtime};
-use std::thread;
 
 // Модуль `network` предоставляет API для получения информации о сетевых
 // интерфейсах и состоянии соединений через NetworkManager (dbus).

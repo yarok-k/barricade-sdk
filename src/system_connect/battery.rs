@@ -1,6 +1,5 @@
 use std::fs;
 use std::path::Path;
-use anyhow::{Result,Error};
 
 // Модуль `battery` предоставляет API для получения информации о состоянии
 // батареи ноутбука из системного каталога `/sys/class/power_supply`.
@@ -44,7 +43,7 @@ const CAPACITY_FILE_PATH: &str = "/sys/class/power_supply/BAT0/capacity";
 const BATTERY_STATUS_FILE_PATH: &str = "/sys/class/power_supply/BAT0/status";
 
 impl Battery {
-    pub fn get_capacity() -> Result<i32> {
+    pub fn get_capacity() -> anyhow::Result<i32> {
         if !Self::get_directory() {
             return Ok(-1)
         }
@@ -52,7 +51,7 @@ impl Battery {
 
 
     }
-    pub fn get_status() -> Result<BatteryStatus> {
+    pub fn get_status() -> anyhow::Result<BatteryStatus> {
         if !Self::get_directory() {
             return Ok(BatteryStatus::NoBattery)
         }
@@ -81,7 +80,7 @@ impl Battery {
     }
 
     /// уровня заряда с шагом 10 %.
-    pub fn get_icon_name() -> Result<String> {
+    pub fn get_icon_name() -> anyhow::Result<String> {
         use BatteryStatus::*;
 
         // Если батареи нет, возвращае пустую строку

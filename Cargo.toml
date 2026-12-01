@@ -16,4 +16,6 @@ anyhow = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_yaml = "0.9"
 gtk = "0.18"
+gtk-layer-shell = "0.7"
+gio = "0.18"
 tokio = { version = "1", features = ["full"] }

@@ -1,6 +1,5 @@
 use niri_ipc::socket::Socket;
 use niri_ipc::{Action, KeyboardLayouts, LayoutSwitchTarget, Request, Response};
-use std::cell::RefCell;
 
 // Модуль `layout` предоставляет API для работы с раскладками клавиатуры
 // композитора niri через его IPC-сокет.

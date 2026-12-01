@@ -103,7 +103,7 @@ struct RawDisplayWrapper {
     display: DisplayConfig,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize,PartialEq,Eq,Hash)]
 #[serde(field_identifier, rename_all = "lowercase")]
 enum DisplayField {
     Name,

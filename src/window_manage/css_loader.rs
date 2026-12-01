@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
-use barricade_sdk::widget_manage::parcer::{modified_time, DisplayConfig, Parser};
+use crate::widget_manage::parcer::{modified_time, DisplayConfig, Parser};
 use gtk::prelude::*;
 use gtk::{gdk, glib, Application, ApplicationWindow, CssProvider, StyleContext};
 

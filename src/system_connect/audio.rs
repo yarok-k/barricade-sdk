@@ -452,7 +452,7 @@ impl TechZone {
             .output()
         {
             Ok(o) => o,
-            Err(e) => {
+            Err(_) => {
                 return None;
             }
         };
