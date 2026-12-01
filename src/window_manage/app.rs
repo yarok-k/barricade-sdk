@@ -387,6 +387,7 @@ impl BarricadeApp {
         let state_cmd = Rc::clone(&state_slot);
         let init_cmd = Rc::clone(&monitors_initialized);
         let popup_cmd = Rc::clone(&popup_slot);
+        let margin = self.margin;
 
         self.app.connect_command_line(move |app, cmd| {
             let Some(state) = state_cmd.borrow().clone() else {
@@ -402,6 +403,7 @@ impl BarricadeApp {
                     anchor,
                     state.clone(),
                     &build_monitor_ui,
+                    margin
                 );
             }
 
@@ -475,7 +477,7 @@ where
             let matched = find_display_for_monitor(&monitor, &cfg_displays);
             if cfg_displays.is_empty() || matched.is_some() {
                 let anchor = anchor_for_display(matched, app_anchor);
-                create_panel_window(app, &monitor, matched, layer, anchor, build_ui);
+                create_panel_window(app, &monitor, matched, layer, anchor, build_ui,margin);
             }
         }
     }
@@ -487,6 +489,7 @@ fn init_deadless_monitor_windows<S, FMon>(
     app_anchor: Anchor,
     state: S,
     build_monitor_ui: &FMon,
+    margin: i32,
 ) where
     S: Clone + 'static,
     FMon: Fn(&ApplicationWindow, &Application, &gdk::Monitor, Option<&DisplayConfig>, S)
@@ -513,6 +516,7 @@ fn init_deadless_monitor_windows<S, FMon>(
                     anchor,
                     state.clone(),
                     build_monitor_ui,
+                    margin,
                 );
             }
         }
@@ -533,6 +537,7 @@ fn init_deadless_monitor_windows<S, FMon>(
                 anchor,
                 state.clone(),
                 &build_mon_clone,
+                margin,
             );
         }
     });
@@ -546,6 +551,7 @@ fn create_deadless_monitor_window<S, FMon>(
     anchor: Anchor,
     state: S,
     build_monitor_ui: &FMon,
+    margin:i32
 ) where
     FMon: Fn(&ApplicationWindow, &Application, &gdk::Monitor, Option<&DisplayConfig>, S),
 {
@@ -554,7 +560,7 @@ fn create_deadless_monitor_window<S, FMon>(
         .decorated(false)
         .build();
 
-    anchor.apply_to_window(&win, layer, 0, 10);
+    anchor.apply_to_window(&win, layer, 0, margin);
     gtk_layer_shell::set_monitor(&win, monitor);
 
     build_monitor_ui(&win, app, monitor, display_cfg, state);
