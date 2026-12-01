@@ -32,6 +32,7 @@ pub enum Anchor {
     BottomRight,
     Right,
     RightFulscreen,
+    Fulscreen,
 }
 
 impl Anchor {
@@ -54,6 +55,12 @@ impl Anchor {
         }
 
         match self {
+            Anchor::Fulscreen => {
+                gtk_layer_shell::set_anchor(win, Edge::Top, true);
+                gtk_layer_shell::set_anchor(win, Edge::Left, true);
+                gtk_layer_shell::set_anchor(win, Edge::Right, true);
+                gtk_layer_shell::set_anchor(win, Edge::Bottom, true);
+            }
             Anchor::TopFulscreen => {
                 gtk_layer_shell::set_anchor(win, Edge::Top, true);
                 gtk_layer_shell::set_anchor(win, Edge::Left, true);
@@ -215,10 +222,11 @@ pub struct BarricadeApp {
     pub kind: AppType,
     pub layer: Layer,
     pub anchor: Anchor,
+    pub margin: i32,
 }
 
 impl BarricadeApp {
-    pub fn new(app_id: &str, kind: AppType, layer: Layer, anchor: Anchor) -> Self {
+    pub fn new(app_id: &str, kind: AppType, layer: Layer, anchor: Anchor, marging: i32) -> Self {
         let handles_command_line = matches!(kind, AppType::Popup | AppType::DeadlessPopup);
         let mut builder = Application::builder().application_id(app_id);
         if handles_command_line {
@@ -244,6 +252,7 @@ impl BarricadeApp {
             kind,
             layer,
             anchor,
+            margin
         }
     }
 
@@ -254,6 +263,7 @@ impl BarricadeApp {
     {
         let layer = self.layer;
         let anchor = self.anchor;
+        let margin = self.margin;
         let monitor_hooked = Rc::new(Cell::new(false));
         let build_ui_act = build_ui.clone();
         let hook_act = Rc::clone(&monitor_hooked);
@@ -279,6 +289,7 @@ impl BarricadeApp {
                                 layer,
                                 resolved_anchor,
                                 &build_ui_mon,
+                                margin,
                             );
                         }
                     });
@@ -307,6 +318,7 @@ impl BarricadeApp {
     {
         let layer = self.layer;
         let anchor = self.anchor;
+        let margin = self.margin;
 
         self.app.connect_command_line(move |app, cmd| {
             let switch = match parse_toggle(cmd.arguments()) {
@@ -323,7 +335,7 @@ impl BarricadeApp {
                     win.close();
                 }
             } else if !running {
-                create_popup_window(app, layer, anchor, REVEAL_DURATION_MS, &build_ui);
+                create_popup_window(app, layer, anchor, REVEAL_DURATION_MS, &build_ui,margin);
             }
             0
         });
@@ -428,6 +440,7 @@ fn create_panel_window<F>(
     layer: Layer,
     anchor: Anchor,
     build_ui: &F,
+    margin: i32
 ) where
     F: Fn(&ApplicationWindow, &Application, Option<&DisplayConfig>),
 {
@@ -436,10 +449,8 @@ fn create_panel_window<F>(
         .decorated(false)
         .build();
 
-    anchor.apply_to_window(&win, layer, 35, 0);
+    anchor.apply_to_window(&win, layer, 35, margin);
     gtk_layer_shell::set_monitor(&win, monitor);
-    gtk_layer_shell::set_margin(&win, gtk_layer_shell::Edge::Bottom, 10);
-
     build_ui(&win, app, display_cfg);
     win.show_all();
 }
@@ -632,6 +643,7 @@ fn create_popup_window<F>(
     anchor: Anchor,
     reveal_ms: u32,
     build_ui: &F,
+    margin: i32,
 ) where
     F: Fn(&ApplicationWindow, &Application),
 {
@@ -645,7 +657,7 @@ fn create_popup_window<F>(
         win.set_visual(Some(&visual));
     }
 
-    anchor.apply_to_window(&win, layer, 0, 10);
+    anchor.apply_to_window(&win, layer, 0, margin);
     gtk_layer_shell::set_keyboard_interactivity(&win, true);
 
     build_ui(&win, app);
