@@ -269,7 +269,7 @@ impl BarricadeApp {
         let hook_act = Rc::clone(&monitor_hooked);
 
         self.app.connect_activate(move |app| {
-            rebuild_panel_windows(app, layer, anchor, &build_ui_act);
+            rebuild_panel_windows(app, layer, anchor,margin.clone(), &build_ui_act);
 
             if !hook_act.get() {
                 hook_act.set(true);
@@ -457,7 +457,7 @@ fn create_panel_window<F>(
     win.show_all();
 }
 
-fn rebuild_panel_windows<F>(app: &Application, layer: Layer, app_anchor: Anchor, build_ui: &F)
+fn rebuild_panel_windows<F>(app: &Application, layer: Layer, app_anchor: Anchor, margin: i32, build_ui: &F)
 where
     F: Fn(&ApplicationWindow, &Application, Option<&DisplayConfig>),
 {
