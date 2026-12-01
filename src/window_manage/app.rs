@@ -1,4 +1,5 @@
 use std::cell::{Cell, RefCell};
+use std::ffi::OsString;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -7,7 +8,6 @@ use crate::window_manage::css_loader::StyleWatcher;
 use gtk::prelude::*;
 use gtk::{gdk, glib, Application, ApplicationWindow};
 use gtk_layer_shell::Layer;
-
 
 const REVEAL_DURATION_MS: u32 = 250;
 
@@ -300,9 +300,10 @@ impl BarricadeApp {
     }
 
     /// Обычный toggle-попап (`AppType::Popup`): открывает/закрывает окно с `Revealer` по команде.
-    pub fn run_popup<F, P>(self, parse_toggle: P, build_ui: F) -> anyhow::Result<()>
+    pub fn run_popup<F, P, E>(self, parse_toggle: P, build_ui: F) -> anyhow::Result<()>
     where
-        P: Fn(Vec<glib::GString>) -> Result<bool, glib::Error> + 'static,
+        E: std::fmt::Display,
+        P: Fn(Vec<OsString>) -> Result<bool, E> + 'static,
         F: Fn(&ApplicationWindow, &Application) + Clone + 'static,
     {
         let layer = self.layer;
@@ -312,12 +313,8 @@ impl BarricadeApp {
             let switch = match parse_toggle(cmd.arguments()) {
                 Ok(s) => s,
                 Err(e) => {
-                    if e.use_stderr() {
-                        eprintln!("{e}");
-                        return 1;
-                    }
-                    println!("{e}");
-                    return 0;
+                    eprintln!("{e}");
+                    return 1;
                 }
             };
 
@@ -340,7 +337,7 @@ impl BarricadeApp {
     /// - запускает `backend` (фоновый сервер/воркер и возвращает общее состояние `S`);
     /// - поднимает постоянные окна (`build_monitor_ui`) на мониторах и при `monitor_added`;
     /// - по флагу в `command_line` переключает всплывающее окно (`build_popup_ui`).
-    pub fn run_deadless_popup<S, B, P, FMon, FPop>(
+    pub fn run_deadless_popup<S, B, P, E, FMon, FPop>(
         self,
         backend: B,
         parse_toggle: P,
@@ -349,8 +346,9 @@ impl BarricadeApp {
     ) -> anyhow::Result<()>
     where
         S: Clone + 'static,
+        E: std::fmt::Display,
         B: FnOnce(&Application) -> anyhow::Result<S> + 'static,
-        P: Fn(Vec<glib::GString>) -> Result<bool, glib::Error> + 'static,
+        P: Fn(Vec<OsString>) -> Result<bool, E> + 'static,
         FMon: Fn(&ApplicationWindow, &Application, &gdk::Monitor, Option<&DisplayConfig>, S)
             + Clone
             + 'static,
@@ -399,12 +397,8 @@ impl BarricadeApp {
             let switch = match parse_toggle(cmd.arguments()) {
                 Ok(s) => s,
                 Err(e) => {
-                    if e.use_stderr() {
-                        eprintln!("{e}");
-                        return 1;
-                    }
-                    println!("{e}");
-                    return 0;
+                    eprintln!("{e}");
+                    return 1;
                 }
             };
 
@@ -690,7 +684,9 @@ fn toggle_deadless_popup<S, FPop>(
 
     if let Err(e) = build_popup_ui(&win, app, state) {
         eprintln!("failed to create popup ui: {e:#}");
-        win.destroy();
+        unsafe {
+            win.destroy();
+        }
         return;
     }
 
