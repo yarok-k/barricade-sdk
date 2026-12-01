@@ -204,7 +204,6 @@ pub fn find_display_for_monitor<'a>(
 /// Подбирает `Anchor` для монитора с учётом найденного `DisplayConfig` и статичного крепления приложения.
 pub fn anchor_for_display(display_cfg: Option<&DisplayConfig>, app_anchor: Anchor) -> Anchor {
     match display_cfg {
-        Some(cfg) if cfg.primary => Anchor::TopFulscreen,
         Some(_) => app_anchor,
         None => app_anchor,
     }
