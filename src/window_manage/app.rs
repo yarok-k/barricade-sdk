@@ -1,10 +1,10 @@
 use std::cell::{Cell, RefCell};
-use std::ffi::OsString;
 use std::rc::Rc;
 use std::time::Duration;
 
 use crate::widget_manage::parcer::{DisplayConfig, Parser};
 use crate::window_manage::css_loader::StyleWatcher;
+use crate::window_manage::flags;
 use gtk::prelude::*;
 use gtk::{gdk, glib, Application, ApplicationWindow};
 use gtk_layer_shell::Layer;
@@ -208,6 +208,87 @@ pub fn find_display_for_monitor<'a>(
         .map(|(_, cfg)| cfg)
 }
 
+/// Загружает список дисплеев из конфигурации.
+fn load_display_configs() -> Vec<DisplayConfig> {
+    Parser::new().parse().map(|c| c.displays).unwrap_or_default()
+}
+
+/// Строит стандартную конфигурацию `DisplayConfig` по параметрам `gdk::Monitor`.
+fn default_display_config(monitor: &gdk::Monitor, primary: bool) -> DisplayConfig {
+    let geom = monitor.geometry();
+    let name = monitor
+        .model()
+        .or_else(|| monitor.manufacturer())
+        .map(|s| s.to_string())
+        .unwrap_or_default();
+
+    DisplayConfig {
+        name,
+        primary,
+        mode: format!("{}x{}", geom.width(), geom.height()),
+        scale: f64::from(monitor.scale_factor().max(1)),
+        transform: "normal".to_string(),
+        position: [geom.x(), geom.y()],
+    }
+}
+
+/// Подбирает `DisplayConfig` для монитора: из конфига, либо стандартный.
+/// Возвращает `(config, is_unidentified)`.
+fn resolve_monitor_config(
+    monitor: &gdk::Monitor,
+    is_first: bool,
+    cfg_displays: &[DisplayConfig],
+) -> (DisplayConfig, bool) {
+    if cfg_displays.is_empty() {
+        return (default_display_config(monitor, is_first), false);
+    }
+
+    match find_display_for_monitor(monitor, cfg_displays) {
+        Some(cfg) => (cfg.clone(), false),
+        None => (default_display_config(monitor, false), true),
+    }
+}
+
+/// Собирает список подключённых мониторов с их конфигурациями.
+fn collect_monitor_configs(display: &gdk::Display) -> Vec<(gdk::Monitor, DisplayConfig)> {
+    let cfg_displays = load_display_configs();
+    let n_monitors = display.n_monitors();
+    let mut has_unidentified =
+        !cfg_displays.is_empty() && (n_monitors.max(0) as usize) > cfg_displays.len();
+    let mut resolved = Vec::with_capacity(n_monitors.max(0) as usize);
+
+    for i in 0..n_monitors {
+        if let Some(monitor) = display.monitor(i) {
+            let (cfg, unidentified) = resolve_monitor_config(&monitor, i == 0, &cfg_displays);
+            if unidentified {
+                has_unidentified = true;
+            }
+            resolved.push((monitor, cfg));
+        }
+    }
+
+    if has_unidentified {
+        eprintln!("Warning: unidentified monitors");
+    }
+
+    resolved
+}
+
+/// Подбирает конфигурацию для нового монитора из события `monitor-added`.
+fn resolve_added_monitor(display: &gdk::Display, monitor: &gdk::Monitor) -> DisplayConfig {
+    let cfg_displays = load_display_configs();
+    let is_first = display.monitor(0).as_ref() == Some(monitor);
+    let (cfg, unidentified) = resolve_monitor_config(monitor, is_first, &cfg_displays);
+    let extra_monitors =
+        !cfg_displays.is_empty() && (display.n_monitors().max(0) as usize) > cfg_displays.len();
+
+    if unidentified || extra_monitors {
+        eprintln!("Warning: unidentified monitors");
+    }
+
+    cfg
+}
+
 /// Подбирает `Anchor` для монитора с учётом найденного `DisplayConfig` и статичного крепления приложения.
 pub fn anchor_for_display(display_cfg: Option<&DisplayConfig>, app_anchor: Anchor) -> Anchor {
     match display_cfg {
@@ -257,10 +338,11 @@ impl BarricadeApp {
     }
 
     /// Режим панели (`AppType::Panel`): создаёт окна на подходящих мониторах и следит за hotplug.
-    pub fn run_panel<F>(self, update_flag: bool, build_ui: F) -> anyhow::Result<()>
+    pub fn run_panel<F>(self, build_ui: F) -> anyhow::Result<()>
     where
         F: Fn(&ApplicationWindow, &Application, Option<&DisplayConfig>) + Clone + 'static,
     {
+        let update_flag = flags::panel::parse_env();
         let layer = self.layer;
         let anchor = self.anchor;
         let margin = self.margin;
@@ -276,22 +358,18 @@ impl BarricadeApp {
                 if let Some(display) = gdk::Display::default() {
                     let app_clone = app.clone();
                     let build_ui_mon = build_ui_act.clone();
-                    display.connect_monitor_added(move |_, monitor| {
-                        let cfg_displays =
-                            Parser::new().parse().map(|c| c.displays).unwrap_or_default();
-                        let matched = find_display_for_monitor(monitor, &cfg_displays);
-                        if cfg_displays.is_empty() || matched.is_some() {
-                            let resolved_anchor = anchor_for_display(matched, anchor);
-                            create_panel_window(
-                                &app_clone,
-                                monitor,
-                                matched,
-                                layer,
-                                resolved_anchor,
-                                &build_ui_mon,
-                                margin,
-                            );
-                        }
+                    display.connect_monitor_added(move |display, monitor| {
+                        let resolved_cfg = resolve_added_monitor(display, monitor);
+                        let resolved_anchor = anchor_for_display(Some(&resolved_cfg), anchor);
+                        create_panel_window(
+                            &app_clone,
+                            monitor,
+                            Some(&resolved_cfg),
+                            layer,
+                            resolved_anchor,
+                            &build_ui_mon,
+                            margin,
+                        );
                     });
                 }
             }
@@ -305,15 +383,14 @@ impl BarricadeApp {
             }
         }
 
-        self.app.run();
+        let bin_name = std::env::args().next().unwrap_or_default();
+        self.app.run_with_args(&[bin_name]);
         Ok(())
     }
 
     /// Обычный toggle-попап (`AppType::Popup`): открывает/закрывает окно с `Revealer` по команде.
-    pub fn run_popup<F, P, E>(self, parse_toggle: P, build_ui: F) -> anyhow::Result<()>
+    pub fn run_popup<F>(self, build_ui: F) -> anyhow::Result<()>
     where
-        E: std::fmt::Display,
-        P: Fn(Vec<OsString>) -> Result<bool, E> + 'static,
         F: Fn(&ApplicationWindow, &Application) + Clone + 'static,
     {
         let layer = self.layer;
@@ -321,7 +398,7 @@ impl BarricadeApp {
         let margin = self.margin;
 
         self.app.connect_command_line(move |app, cmd| {
-            let switch = match parse_toggle(cmd.arguments()) {
+            let switch = match flags::popup::parse(cmd.arguments()) {
                 Ok(s) => s,
                 Err(e) => {
                     eprintln!("{e}");
@@ -347,19 +424,16 @@ impl BarricadeApp {
     /// Бессмертный попап-демон (`AppType::DeadlessPopup`):
     /// - запускает `backend` (фоновый сервер/воркер и возвращает общее состояние `S`);
     /// - поднимает постоянные окна (`build_monitor_ui`) на мониторах и при `monitor_added`;
-    /// - по флагу в `command_line` переключает всплывающее окно (`build_popup_ui`).
-    pub fn run_deadless_popup<S, B, P, E, FMon, FPop>(
+    /// - по флагам в `command_line` пересобирает окна мониторов (`update`) и переключает всплывающее окно (`switch`).
+    pub fn run_deadless_popup<S, B, FMon, FPop>(
         self,
         backend: B,
-        parse_toggle: P,
         build_monitor_ui: FMon,
         build_popup_ui: FPop,
     ) -> anyhow::Result<()>
     where
         S: Clone + 'static,
-        E: std::fmt::Display,
         B: FnOnce(&Application) -> anyhow::Result<S> + 'static,
-        P: Fn(Vec<OsString>) -> Result<bool, E> + 'static,
         FMon: Fn(&ApplicationWindow, &Application, &gdk::Monitor, Option<&DisplayConfig>, S)
             + Clone
             + 'static,
@@ -369,6 +443,7 @@ impl BarricadeApp {
         let anchor = self.anchor;
         let state_slot: Rc<RefCell<Option<S>>> = Rc::new(RefCell::new(None));
         let monitors_initialized = Rc::new(Cell::new(false));
+        let monitor_windows: Rc<RefCell<Vec<ApplicationWindow>>> = Rc::new(RefCell::new(Vec::new()));
         let popup_slot: Rc<RefCell<Option<ApplicationWindow>>> = Rc::new(RefCell::new(None));
 
         let backend_opt = Rc::new(RefCell::new(Some(backend)));
@@ -386,6 +461,7 @@ impl BarricadeApp {
 
         let state_cmd = Rc::clone(&state_slot);
         let init_cmd = Rc::clone(&monitors_initialized);
+        let monitor_windows_cmd = Rc::clone(&monitor_windows);
         let popup_cmd = Rc::clone(&popup_slot);
         let margin = self.margin;
 
@@ -395,7 +471,16 @@ impl BarricadeApp {
                 return 1;
             };
 
-            if !init_cmd.get() {
+            let args = match flags::deadless_popup::parse(cmd.arguments()) {
+                Ok(a) => a,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return 1;
+                }
+            };
+
+            let first_init = !init_cmd.get();
+            if first_init {
                 init_cmd.set(true);
                 init_deadless_monitor_windows(
                     app,
@@ -403,19 +488,22 @@ impl BarricadeApp {
                     anchor,
                     state.clone(),
                     &build_monitor_ui,
-                    margin
+                    margin,
+                    &monitor_windows_cmd,
+                );
+            } else if args.update {
+                rebuild_deadless_monitor_windows(
+                    app,
+                    layer,
+                    anchor,
+                    state.clone(),
+                    &build_monitor_ui,
+                    margin,
+                    &monitor_windows_cmd,
                 );
             }
 
-            let switch = match parse_toggle(cmd.arguments()) {
-                Ok(s) => s,
-                Err(e) => {
-                    eprintln!("{e}");
-                    return 1;
-                }
-            };
-
-            if switch {
+            if args.switch {
                 toggle_deadless_popup(
                     app,
                     layer,
@@ -470,16 +558,47 @@ where
         return;
     };
 
-    let cfg_displays = Parser::new().parse().map(|c| c.displays).unwrap_or_default();
+    for (monitor, cfg) in collect_monitor_configs(&display) {
+        let anchor = anchor_for_display(Some(&cfg), app_anchor);
+        create_panel_window(app, &monitor, Some(&cfg), layer, anchor, build_ui, margin);
+    }
+}
 
-    for i in 0..display.n_monitors() {
-        if let Some(monitor) = display.monitor(i) {
-            let matched = find_display_for_monitor(&monitor, &cfg_displays);
-            if cfg_displays.is_empty() || matched.is_some() {
-                let anchor = anchor_for_display(matched, app_anchor);
-                create_panel_window(app, &monitor, matched, layer, anchor, build_ui,margin);
-            }
-        }
+fn rebuild_deadless_monitor_windows<S, FMon>(
+    app: &Application,
+    layer: Layer,
+    app_anchor: Anchor,
+    state: S,
+    build_monitor_ui: &FMon,
+    margin: i32,
+    monitor_windows: &Rc<RefCell<Vec<ApplicationWindow>>>,
+) where
+    S: Clone + 'static,
+    FMon: Fn(&ApplicationWindow, &Application, &gdk::Monitor, Option<&DisplayConfig>, S),
+{
+    let existing: Vec<ApplicationWindow> = monitor_windows.borrow_mut().drain(..).collect();
+    for win in existing {
+        win.close();
+    }
+
+    let Some(display) = gdk::Display::default() else {
+        eprintln!("Could not get default display");
+        return;
+    };
+
+    for (monitor, cfg) in collect_monitor_configs(&display) {
+        let anchor = anchor_for_display(Some(&cfg), app_anchor);
+        create_deadless_monitor_window(
+            app,
+            &monitor,
+            Some(&cfg),
+            layer,
+            anchor,
+            state.clone(),
+            build_monitor_ui,
+            margin,
+            monitor_windows,
+        );
     }
 }
 
@@ -490,56 +609,44 @@ fn init_deadless_monitor_windows<S, FMon>(
     state: S,
     build_monitor_ui: &FMon,
     margin: i32,
+    monitor_windows: &Rc<RefCell<Vec<ApplicationWindow>>>,
 ) where
     S: Clone + 'static,
     FMon: Fn(&ApplicationWindow, &Application, &gdk::Monitor, Option<&DisplayConfig>, S)
         + Clone
         + 'static,
 {
+    rebuild_deadless_monitor_windows(
+        app,
+        layer,
+        app_anchor,
+        state.clone(),
+        build_monitor_ui,
+        margin,
+        monitor_windows,
+    );
+
     let Some(display) = gdk::Display::default() else {
-        eprintln!("Could not get default display");
         return;
     };
 
-    let cfg_displays = Parser::new().parse().map(|c| c.displays).unwrap_or_default();
-
-    for i in 0..display.n_monitors() {
-        if let Some(monitor) = display.monitor(i) {
-            let matched = find_display_for_monitor(&monitor, &cfg_displays);
-            if cfg_displays.is_empty() || matched.is_some() {
-                let anchor = anchor_for_display(matched, app_anchor);
-                create_deadless_monitor_window(
-                    app,
-                    &monitor,
-                    matched,
-                    layer,
-                    anchor,
-                    state.clone(),
-                    build_monitor_ui,
-                    margin,
-                );
-            }
-        }
-    }
-
     let app_clone = app.clone();
     let build_mon_clone = build_monitor_ui.clone();
-    display.connect_monitor_added(move |_, monitor| {
-        let cfg_displays = Parser::new().parse().map(|c| c.displays).unwrap_or_default();
-        let matched = find_display_for_monitor(monitor, &cfg_displays);
-        if cfg_displays.is_empty() || matched.is_some() {
-            let anchor = anchor_for_display(matched, app_anchor);
-            create_deadless_monitor_window(
-                &app_clone,
-                monitor,
-                matched,
-                layer,
-                anchor,
-                state.clone(),
-                &build_mon_clone,
-                margin,
-            );
-        }
+    let windows_clone = Rc::clone(monitor_windows);
+    display.connect_monitor_added(move |display, monitor| {
+        let resolved_cfg = resolve_added_monitor(display, monitor);
+        let anchor = anchor_for_display(Some(&resolved_cfg), app_anchor);
+        create_deadless_monitor_window(
+            &app_clone,
+            monitor,
+            Some(&resolved_cfg),
+            layer,
+            anchor,
+            state.clone(),
+            &build_mon_clone,
+            margin,
+            &windows_clone,
+        );
     });
 }
 
@@ -551,7 +658,8 @@ fn create_deadless_monitor_window<S, FMon>(
     anchor: Anchor,
     state: S,
     build_monitor_ui: &FMon,
-    margin:i32
+    margin: i32,
+    monitor_windows: &Rc<RefCell<Vec<ApplicationWindow>>>,
 ) where
     FMon: Fn(&ApplicationWindow, &Application, &gdk::Monitor, Option<&DisplayConfig>, S),
 {
@@ -559,6 +667,14 @@ fn create_deadless_monitor_window<S, FMon>(
         .application(app)
         .decorated(false)
         .build();
+
+    let windows_on_destroy = Rc::clone(monitor_windows);
+    win.connect_destroy(move |destroyed| {
+        windows_on_destroy
+            .borrow_mut()
+            .retain(|w| w != destroyed);
+    });
+    monitor_windows.borrow_mut().push(win.clone());
 
     anchor.apply_to_window(&win, layer, 0, margin);
     gtk_layer_shell::set_monitor(&win, monitor);
