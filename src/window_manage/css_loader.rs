@@ -1,13 +1,9 @@
-use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
-use std::rc::Rc;
-use std::time::{Duration, SystemTime};
+use std::time::{SystemTime};
 
-use crate::widget_manage::parcer::{modified_time, DisplayConfig, Parser};
+use crate::widget_manage::parcer::{modified_time, Parser};
 use gtk::prelude::*;
-use gtk::{gdk, glib, Application, ApplicationWindow, CssProvider, StyleContext};
-
-const REVEAL_DURATION_MS: u32 = 250;
+use gtk::{gdk, CssProvider, StyleContext};
 
 /// Следит за `config.bst` и CSS-файлом, перезагружая стили на лету.
 pub struct StyleWatcher {

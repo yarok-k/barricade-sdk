@@ -10,6 +10,10 @@ use gtk::{gdk, glib, Application, ApplicationWindow};
 use gtk_layer_shell::Layer;
 
 const REVEAL_DURATION_MS: u32 = 250;
+const PANEL_EXCLUSIVE_ZONE: i32 = 35;
+const DEFAULT_FLOATABLE: bool = false;
+const DEFAULT_LIFETIME_MS: i32 = 10000;
+const FLOAT_TRIGGER_SIZE_PX: i32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AppType {
@@ -100,42 +104,50 @@ impl Anchor {
             Anchor::Top => {
                 gtk_layer_shell::set_anchor(win, Edge::Top, true);
                 gtk_layer_shell::set_margin(win, Edge::Top, margin);
+                gtk_layer_shell::set_exclusive_zone(win, exclusive_zone);
             }
             Anchor::Bottom => {
                 gtk_layer_shell::set_anchor(win, Edge::Bottom, true);
                 gtk_layer_shell::set_margin(win, Edge::Bottom, margin);
+                gtk_layer_shell::set_exclusive_zone(win, exclusive_zone);
             }
             Anchor::Left => {
                 gtk_layer_shell::set_anchor(win, Edge::Left, true);
                 gtk_layer_shell::set_margin(win, Edge::Left, margin);
+                gtk_layer_shell::set_exclusive_zone(win, exclusive_zone);
             }
             Anchor::Right => {
                 gtk_layer_shell::set_anchor(win, Edge::Right, true);
                 gtk_layer_shell::set_margin(win, Edge::Right, margin);
+                gtk_layer_shell::set_exclusive_zone(win, exclusive_zone);
             }
             Anchor::TopLet => {
                 gtk_layer_shell::set_anchor(win, Edge::Top, true);
                 gtk_layer_shell::set_anchor(win, Edge::Left, true);
                 gtk_layer_shell::set_margin(win, Edge::Top, margin);
                 gtk_layer_shell::set_margin(win, Edge::Left, margin);
+                gtk_layer_shell::set_exclusive_zone(win, exclusive_zone);
             }
             Anchor::TopRight => {
                 gtk_layer_shell::set_anchor(win, Edge::Top, true);
                 gtk_layer_shell::set_anchor(win, Edge::Right, true);
                 gtk_layer_shell::set_margin(win, Edge::Top, margin);
                 gtk_layer_shell::set_margin(win, Edge::Right, margin);
+                gtk_layer_shell::set_exclusive_zone(win, exclusive_zone);
             }
             Anchor::BottomLeft => {
                 gtk_layer_shell::set_anchor(win, Edge::Bottom, true);
                 gtk_layer_shell::set_anchor(win, Edge::Left, true);
                 gtk_layer_shell::set_margin(win, Edge::Bottom, margin);
                 gtk_layer_shell::set_margin(win, Edge::Left, margin);
+                gtk_layer_shell::set_exclusive_zone(win, exclusive_zone);
             }
             Anchor::BottomRight => {
                 gtk_layer_shell::set_anchor(win, Edge::Bottom, true);
                 gtk_layer_shell::set_anchor(win, Edge::Right, true);
                 gtk_layer_shell::set_margin(win, Edge::Bottom, margin);
                 gtk_layer_shell::set_margin(win, Edge::Right, margin);
+                gtk_layer_shell::set_exclusive_zone(win, exclusive_zone);
             }
         }
     }
@@ -297,6 +309,24 @@ pub fn anchor_for_display(display_cfg: Option<&DisplayConfig>, app_anchor: Ancho
     }
 }
 
+/// Настройки поведения панели в плавающем режиме.
+#[derive(Debug, Clone, Copy)]
+pub struct PanelFloatConfig {
+    /// Создавать панель в плавающем режиме (выезжает при наведении на край экрана).
+    pub floatable: bool,
+    /// Время (в миллисекундах), которое панель остаётся открытой после ухода курсора.
+    pub float_delay: i32,
+}
+
+impl Default for PanelFloatConfig {
+    fn default() -> Self {
+        Self {
+            floatable: DEFAULT_FLOATABLE,
+            float_delay: DEFAULT_LIFETIME_MS,
+        }
+    }
+}
+
 /// Обёртка над `gtk::Application` с единым lifecycle, `StyleWatcher`, `AppType`, слоем `Layer` и креплением `Anchor`.
 pub struct BarricadeApp {
     pub app: Application,
@@ -304,6 +334,8 @@ pub struct BarricadeApp {
     pub layer: Layer,
     pub anchor: Anchor,
     pub margin: i32,
+    pub floatable: Option<bool>,
+    pub lifetime: Option<i32>,
 }
 
 impl BarricadeApp {
@@ -318,7 +350,7 @@ impl BarricadeApp {
         let is_deadless = kind == AppType::DeadlessPopup;
         app.connect_startup(move |app| {
             if is_deadless {
-                app.hold();
+                let _ = app.hold();
             }
 
             let watcher = Rc::new(RefCell::new(StyleWatcher::new()));
@@ -333,8 +365,22 @@ impl BarricadeApp {
             kind,
             layer,
             anchor,
-            margin
+            margin,
+            floatable: None,
+            lifetime: None,
         }
+    }
+
+    /// Включает или отключает плавающий режим панели (`None` -> `false`).
+    pub fn set_floatable(mut self, floatable: Option<bool>) -> Self {
+        self.floatable = floatable;
+        self
+    }
+
+    /// Задаёт время жизни (мс) для плавающей панели (задержка до скрытия) и всплывающего окна `DeadlessPopup` (`None` -> 10 секунд, `Some(0)` для `DeadlessPopup` -> без автозакрытия).
+    pub fn set_lifetime(mut self, lifetime: Option<i32>) -> Self {
+        self.lifetime = lifetime;
+        self
     }
 
     /// Режим панели (`AppType::Panel`): создаёт окна на подходящих мониторах и следит за hotplug.
@@ -346,12 +392,16 @@ impl BarricadeApp {
         let layer = self.layer;
         let anchor = self.anchor;
         let margin = self.margin;
+        let float_cfg = PanelFloatConfig {
+            floatable: self.floatable.unwrap_or(DEFAULT_FLOATABLE),
+            float_delay: self.lifetime.unwrap_or(DEFAULT_LIFETIME_MS),
+        };
         let monitor_hooked = Rc::new(Cell::new(false));
         let build_ui_act = build_ui.clone();
         let hook_act = Rc::clone(&monitor_hooked);
 
         self.app.connect_activate(move |app| {
-            rebuild_panel_windows(app, layer, anchor,margin.clone(), &build_ui_act);
+            rebuild_panel_windows(app, layer, anchor, margin, float_cfg, &build_ui_act);
 
             if !hook_act.get() {
                 hook_act.set(true);
@@ -369,6 +419,7 @@ impl BarricadeApp {
                             resolved_anchor,
                             &build_ui_mon,
                             margin,
+                            float_cfg,
                         );
                     });
                 }
@@ -412,7 +463,7 @@ impl BarricadeApp {
                     win.close();
                 }
             } else if !running {
-                create_popup_window(app, layer, anchor, REVEAL_DURATION_MS, &build_ui,margin);
+                create_popup_window(app, layer, anchor, REVEAL_DURATION_MS, &build_ui, margin);
             }
             0
         });
@@ -441,6 +492,7 @@ impl BarricadeApp {
     {
         let layer = self.layer;
         let anchor = self.anchor;
+        let popup_lifetime_ms = self.lifetime.unwrap_or(DEFAULT_LIFETIME_MS);
         let state_slot: Rc<RefCell<Option<S>>> = Rc::new(RefCell::new(None));
         let monitors_initialized = Rc::new(Cell::new(false));
         let monitor_windows: Rc<RefCell<Vec<ApplicationWindow>>> = Rc::new(RefCell::new(Vec::new()));
@@ -509,6 +561,7 @@ impl BarricadeApp {
                     layer,
                     anchor,
                     REVEAL_DURATION_MS,
+                    popup_lifetime_ms,
                     &popup_cmd,
                     state,
                     &build_popup_ui,
@@ -523,6 +576,142 @@ impl BarricadeApp {
     }
 }
 
+fn revealer_transition_for_anchor(anchor: Anchor) -> gtk::RevealerTransitionType {
+    match anchor {
+        Anchor::Top | Anchor::TopFulscreen | Anchor::TopLet | Anchor::TopRight => {
+            gtk::RevealerTransitionType::SlideDown
+        }
+        Anchor::Bottom | Anchor::BottomFulscreen | Anchor::BottomLeft | Anchor::BottomRight => {
+            gtk::RevealerTransitionType::SlideUp
+        }
+        Anchor::Left | Anchor::LeftFulscreen => gtk::RevealerTransitionType::SlideRight,
+        Anchor::Right | Anchor::RightFulscreen => gtk::RevealerTransitionType::SlideLeft,
+        Anchor::Fulscreen => gtk::RevealerTransitionType::Crossfade,
+    }
+}
+
+fn attach_floatable_panel(
+    win: &ApplicationWindow,
+    anchor: Anchor,
+    float_delay_ms: i32,
+    reveal_ms: u32,
+) {
+    let revealer = gtk::Revealer::new();
+    revealer.set_transition_type(revealer_transition_for_anchor(anchor));
+    revealer.set_transition_duration(reveal_ms);
+    revealer.set_reveal_child(false);
+
+    if let Some(child) = win.child() {
+        win.remove(&child);
+        revealer.add(&child);
+    }
+
+    let is_vertical_axis = matches!(
+        anchor,
+        Anchor::Top
+            | Anchor::TopFulscreen
+            | Anchor::TopLet
+            | Anchor::TopRight
+            | Anchor::Bottom
+            | Anchor::BottomFulscreen
+            | Anchor::BottomLeft
+            | Anchor::BottomRight
+            | Anchor::Fulscreen
+    );
+    let trigger_at_start = matches!(
+        anchor,
+        Anchor::Top
+            | Anchor::TopFulscreen
+            | Anchor::TopLet
+            | Anchor::TopRight
+            | Anchor::Left
+            | Anchor::LeftFulscreen
+            | Anchor::Fulscreen
+    );
+
+    let orientation = if is_vertical_axis {
+        gtk::Orientation::Vertical
+    } else {
+        gtk::Orientation::Horizontal
+    };
+    let container = gtk::Box::new(orientation, 0);
+
+    let trigger = gtk::Box::new(orientation, 0);
+    if is_vertical_axis {
+        trigger.set_size_request(-1, FLOAT_TRIGGER_SIZE_PX);
+        trigger.set_hexpand(true);
+    } else {
+        trigger.set_size_request(FLOAT_TRIGGER_SIZE_PX, -1);
+        trigger.set_vexpand(true);
+    }
+
+    if trigger_at_start {
+        container.pack_start(&trigger, false, false, 0);
+        container.pack_start(&revealer, true, true, 0);
+    } else {
+        container.pack_start(&revealer, true, true, 0);
+        container.pack_end(&trigger, false, false, 0);
+    }
+
+    let event_box = gtk::EventBox::new();
+    event_box.add_events(gdk::EventMask::ENTER_NOTIFY_MASK | gdk::EventMask::LEAVE_NOTIFY_MASK);
+    event_box.add(&container);
+    win.add(&event_box);
+
+    let hide_timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+
+    event_box.connect_enter_notify_event({
+        let win = win.clone();
+        let revealer = revealer.clone();
+        let hide_timer = Rc::clone(&hide_timer);
+        move |_, _| {
+            if let Some(id) = hide_timer.borrow_mut().take() {
+                id.remove();
+            }
+            gtk_layer_shell::set_exclusive_zone(&win, PANEL_EXCLUSIVE_ZONE);
+            revealer.set_reveal_child(true);
+            glib::Propagation::Proceed
+        }
+    });
+
+    event_box.connect_leave_notify_event({
+        let revealer = revealer.clone();
+        let hide_timer = Rc::clone(&hide_timer);
+        move |_, event| {
+            if event.detail() == gdk::NotifyType::Inferior {
+                return glib::Propagation::Proceed;
+            }
+            if let Some(id) = hide_timer.borrow_mut().take() {
+                id.remove();
+            }
+
+            let revealer_hide = revealer.clone();
+            let timer_clear = Rc::clone(&hide_timer);
+            let id = glib::timeout_add_local_once(Duration::from_millis(float_delay_ms as u64), move || {
+                *timer_clear.borrow_mut() = None;
+                revealer_hide.set_reveal_child(false);
+            });
+            *hide_timer.borrow_mut() = Some(id);
+            glib::Propagation::Proceed
+        }
+    });
+
+    revealer.connect_child_revealed_notify({
+        let win = win.clone();
+        move |revealer| {
+            if !revealer.is_child_revealed() {
+                gtk_layer_shell::set_exclusive_zone(&win, 0);
+            }
+        }
+    });
+
+    win.connect_destroy(move |_| {
+        if let Some(id) = hide_timer.borrow_mut().take() {
+            id.remove();
+        }
+    });
+}
+
 fn create_panel_window<F>(
     app: &Application,
     monitor: &gdk::Monitor,
@@ -530,7 +719,8 @@ fn create_panel_window<F>(
     layer: Layer,
     anchor: Anchor,
     build_ui: &F,
-    margin: i32
+    margin: i32,
+    float_cfg: PanelFloatConfig,
 ) where
     F: Fn(&ApplicationWindow, &Application, Option<&DisplayConfig>),
 {
@@ -539,14 +729,34 @@ fn create_panel_window<F>(
         .decorated(false)
         .build();
 
-    anchor.apply_to_window(&win, layer, 35, margin);
+    if float_cfg.floatable {
+        win.set_app_paintable(true);
+        if let Some(visual) = gdk::Screen::default().and_then(|s| s.rgba_visual()) {
+            win.set_visual(Some(&visual));
+        }
+        anchor.apply_to_window(&win, layer, 0, margin);
+    } else {
+        anchor.apply_to_window(&win, layer, PANEL_EXCLUSIVE_ZONE, margin);
+    }
+
     gtk_layer_shell::set_monitor(&win, monitor);
     build_ui(&win, app, display_cfg);
+
+    if float_cfg.floatable {
+        attach_floatable_panel(&win, anchor, float_cfg.float_delay, REVEAL_DURATION_MS);
+    }
+
     win.show_all();
 }
 
-fn rebuild_panel_windows<F>(app: &Application, layer: Layer, app_anchor: Anchor, margin: i32, build_ui: &F)
-where
+fn rebuild_panel_windows<F>(
+    app: &Application,
+    layer: Layer,
+    app_anchor: Anchor,
+    margin: i32,
+    float_cfg: PanelFloatConfig,
+    build_ui: &F,
+) where
     F: Fn(&ApplicationWindow, &Application, Option<&DisplayConfig>),
 {
     for win in app.windows() {
@@ -560,7 +770,16 @@ where
 
     for (monitor, cfg) in collect_monitor_configs(&display) {
         let anchor = anchor_for_display(Some(&cfg), app_anchor);
-        create_panel_window(app, &monitor, Some(&cfg), layer, anchor, build_ui, margin);
+        create_panel_window(
+            app,
+            &monitor,
+            Some(&cfg),
+            layer,
+            anchor,
+            build_ui,
+            margin,
+            float_cfg,
+        );
     }
 }
 
@@ -791,6 +1010,7 @@ fn toggle_deadless_popup<S, FPop>(
     layer: Layer,
     anchor: Anchor,
     reveal_ms: u32,
+    popup_lifetime_ms: i32,
     popup_slot: &Rc<RefCell<Option<ApplicationWindow>>>,
     state: S,
     build_popup_ui: &FPop,
@@ -823,8 +1043,23 @@ fn toggle_deadless_popup<S, FPop>(
         return;
     }
 
+    let lifetime_timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+    if popup_lifetime_ms > 0 {
+        let win_for_timer = win.clone();
+        let timer_clear = Rc::clone(&lifetime_timer);
+        let id = glib::timeout_add_local_once(Duration::from_millis(popup_lifetime_ms as u64), move || {
+            *timer_clear.borrow_mut() = None;
+            win_for_timer.close();
+        });
+        *lifetime_timer.borrow_mut() = Some(id);
+    }
+
     let slot_on_destroy = Rc::clone(popup_slot);
+    let timer_on_destroy = Rc::clone(&lifetime_timer);
     win.connect_destroy(move |_| {
+        if let Some(id) = timer_on_destroy.borrow_mut().take() {
+            id.remove();
+        }
         *slot_on_destroy.borrow_mut() = None;
     });
 
