@@ -1,8 +1,10 @@
 use gtk::prelude::*;
+use std::rc::Rc;
+use std::cell::RefCell;
 use crate::widget_manage::widget::WidgetTrait;
 pub trait UiTemplate {
     fn new(window: &gtk::ApplicationWindow, app: &gtk::Application) -> Result<Self, Box<dyn std::error::Error>> where Self: Sized;
-    fn create_container(css_class: String) -> gtk::Grid{
+    fn create_container(css_class: String, window: &gtk::ApplicationWindow) -> gtk::Grid{
         let main_container = gtk::Grid::new();
         main_container.set_column_homogeneous(true);
         main_container.set_hexpand(true);

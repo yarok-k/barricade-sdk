@@ -16,12 +16,12 @@ use gtk::prelude::*;
 ///
 /// Каждый конкретный виджет (часы, аудио, сеть, батарея и т.д.) должен
 /// реализовать этот трейт.
-pub trait ActionWidgetTrait: Sized {
+pub trait ActionWidgetTrait{
     /// Создаёт новый экземпляр виджета.
     ///
     /// `popup` — необязательная команда или путь, открываемый при клике
     /// по кнопке виджета.
-    fn new(action: Option<String>) -> Result<Self>;
+    fn new(action: Option<String>) -> Result<Self> where Self: Sized;
 
     /// Обновляет содержимое виджета (например, перечитывает данные системы).
     ///
@@ -57,12 +57,12 @@ pub trait ActionWidgetTrait: Sized {
     }
 }
 
-pub trait WidgetTrait: Sized {
+pub trait WidgetTrait{
     /// Создаёт новый экземпляр виджета.
     ///
     /// `popup` — необязательная команда или путь, открываемый при клике
     /// по кнопке виджета.
-    fn new() -> Result<Self>;
+    fn new() -> Result<Self> where Self: Sized;
 
     /// Обновляет содержимое виджета (например, перечитывает данные системы).
     ///
