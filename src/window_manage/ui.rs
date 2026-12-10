@@ -1,7 +1,7 @@
 use gtk::prelude::*;
 use crate::widget_manage::widget::WidgetTrait;
 pub trait UiTemplate {
-    fn new(window: &gtk::ApplicationWindow, app: &gtk::Application) -> Result<Self, Box<dyn std::error::Error>>;
+    fn new(window: &gtk::ApplicationWindow, app: &gtk::Application) -> Result<Self, Box<dyn std::error::Error>> where Self: Sized;
     fn create_container(css_class: String) -> gtk::Grid{
         let main_container = gtk::Grid::new();
         main_container.set_column_homogeneous(true);
